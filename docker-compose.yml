@@ -1,0 +1,24 @@
+﻿services:
+  api-tri:
+    build: .
+    container_name: synerbyte-api-tri
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./logs_tri.csv:/app/logs_tri.csv
+
+  worker-gmail:
+    build: .
+    container_name: synerbyte-worker-gmail
+    restart: unless-stopped
+    env_file:
+      - .env
+    command: python worker_gmail.py
+    volumes:
+      - ./data:/app/data
+      - ./logs_tri.csv:/app/logs_tri.csv
+      - ./deja_traites.txt:/app/deja_traites.txt

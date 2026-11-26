@@ -1,0 +1,26 @@
+﻿# Secrets & OAuth Google
+.env
+*.env
+credentials.json
+client_secret*.json
+token.json
+token.pickle
+
+# Données locales & logs spécifiques au projet
+data/
+deja_traites.txt
+logs_tri.csv
+*.db
+*.sqlite3
+chroma_db/
+faiss_index/
+logs/
+*.log
+
+# Environnement Python & IDE
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.vscode/
+.idea/
