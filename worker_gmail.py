@@ -85,7 +85,7 @@ def preparer_brouillon_et_notifier(mail_imap, expediteur: str, sujet: str, corps
 
     brouillon_texte = generer_brouillon_rag(expediteur, sujet, corps, categorie)
     if not brouillon_texte:
-        return
+        raise RuntimeError("Brouillon RAG vide : aucun brouillon créé")
 
     msg_draft = MIMEText(brouillon_texte, "plain", "utf-8")
     msg_draft["To"] = expediteur
@@ -94,7 +94,9 @@ def preparer_brouillon_et_notifier(mail_imap, expediteur: str, sujet: str, corps
 
     statut, _ = mail_imap.append("[Gmail]/Brouillons", "\\Draft", imaplib.Time2Internaldate(time.time()), raw_draft)
     if statut != "OK":
-        mail_imap.append("[Gmail]/Drafts", "\\Draft", imaplib.Time2Internaldate(time.time()), raw_draft)
+        statut, _ = mail_imap.append("[Gmail]/Drafts", "\\Draft", imaplib.Time2Internaldate(time.time()), raw_draft)
+    if statut != "OK":
+        raise RuntimeError("Gmail a refusé la création du brouillon")
 
     if EMAIL_VALIDATEUR and GMAIL_USER and GMAIL_PASS:
         notif = MIMEText(
@@ -114,10 +116,14 @@ def preparer_brouillon_et_notifier(mail_imap, expediteur: str, sujet: str, corps
         notif["To"] = EMAIL_VALIDATEUR
         notif["Subject"] = f"[VALIDATION REQUISE - {categorie}] Brouillon prêt pour {expediteur}"
 
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
-            server.login(GMAIL_USER, GMAIL_PASS)
-            server.send_message(notif)
-        print(f"   [RAG] Brouillon créé dans Gmail + alerte envoyée à {EMAIL_VALIDATEUR}")
+        # Le brouillon existe déjà : un échec de l'alerte ne doit pas le faire recréer.
+        try:
+            with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+                server.login(GMAIL_USER, GMAIL_PASS)
+                server.send_message(notif)
+            print(f"   [RAG] Brouillon créé dans Gmail + alerte envoyée à {EMAIL_VALIDATEUR}")
+        except Exception as e:
+            print(f"   [Alerte non envoyée] Brouillon créé dans Gmail, à valider manuellement : {e}")
 
 def verifier_boite_gmail():
     ids_traites = charger_ids_traites()
@@ -137,27 +143,35 @@ def verifier_boite_gmail():
     print(f"[{datetime.now().strftime('%H:%M:%S')}] {len(uids_a_traiter)} nouveau(x) mail(s) du jour à analyser...")
 
     for uid in uids_a_traiter:
-        _, data = mail.uid("fetch", uid, "(BODY.PEEK[])")
-        msg = email.message_from_bytes(data[0][1])
+        # Un échec sur un mail ne bloque pas les suivants ; non marqué, il sera retenté.
+        try:
+            _, data = mail.uid("fetch", uid, "(BODY.PEEK[])")
+            msg = email.message_from_bytes(data[0][1])
 
-        expediteur = decoder_texte(msg.get("From"))
-        objet = decoder_texte(msg.get("Subject"))
-        if '[VALIDATION REQUISE' in objet:
+            expediteur = decoder_texte(msg.get("From"))
+            objet = decoder_texte(msg.get("Subject"))
+            if '[VALIDATION REQUISE' in objet:
+                sauvegarder_id_traite(uid)
+                continue
+            corps, pdf_bytes = extraire_contenu_et_pdf(msg)
+
+            print(f" -> Analyse de : '{objet}' ({expediteur})...")
+            decision = analyser_mail(expediteur=expediteur, objet=objet, corps=corps, pdf_bytes=pdf_bytes)
+
+            libelle = f"IA_{decision.categorie}"
+            mail.create(libelle)
+            statut, _ = mail.uid("copy", uid, libelle)
+            if statut != "OK":
+                raise RuntimeError(f"Gmail a refusé le libellé '{libelle}'")
+            preparer_brouillon_et_notifier(mail, expediteur, objet, corps, decision.categorie)
+
+            # Marqué uniquement après le libellé et, si requis, le brouillon.
             sauvegarder_id_traite(uid)
-            continue
-        corps, pdf_bytes = extraire_contenu_et_pdf(msg)
+            enregistrer_log(expediteur, objet, decision)
 
-        print(f" -> Analyse de : '{objet}' ({expediteur})...")
-        decision = analyser_mail(expediteur=expediteur, objet=objet, corps=corps, pdf_bytes=pdf_bytes)
-
-        libelle = f"IA_{decision.categorie}"
-        mail.create(libelle)
-        mail.uid("copy", uid, libelle)
-        enregistrer_log(expediteur, objet, decision)
-        sauvegarder_id_traite(uid)
-        preparer_brouillon_et_notifier(mail, expediteur, objet, corps, decision.categorie)
-
-        print(f"   [OK] {decision.categorie} -> {decision.destinataire} (Confiance: {decision.score_confiance}) | Libellé '{libelle}' appliqué.")
+            print(f"   [OK] {decision.categorie} -> {decision.destinataire} (Confiance: {decision.score_confiance}) | Libellé '{libelle}' appliqué.")
+        except Exception as e:
+            print(f"   [Erreur mail UID {uid}] {e}")
 
     mail.logout()
 
